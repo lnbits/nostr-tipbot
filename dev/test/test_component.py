@@ -723,14 +723,20 @@ async def test_groups_and_dms_share_one_connection_per_relay(relay):
     for index, url in enumerate(sockets):
         challenge = f"relay challenge {index}"
         await relay.frame(["AUTH", challenge], url)
-        for key in [target.to_hex(), *map(pub, epochs)]:
+        # The bot authenticates first. Each group must then prove its own key.
+        remaining = {target.to_hex(), *map(pub, epochs)}
+        for proof_number in range(len(remaining)):
             dest, (verb, auth) = relay.frames[-1]
-            assert dest == url and verb == "AUTH" and auth["pubkey"] == key
+            assert dest == url and verb == "AUTH"
+            if proof_number == 0:
+                assert auth["pubkey"] == target.to_hex()
+            remaining.remove(auth["pubkey"])
             assert ["relay", url] in auth["tags"] and ["challenge", challenge] in auth[
                 "tags"
             ]
             assert sdk.Event.from_json(json.dumps(auth)).verify()
             await relay.frame(["OK", auth["id"], True, ""], url)
+        assert not remaining
 
     # Deliver on both relays and both groups without a scheduler tick.
     alice = sdk.Keys.generate()
