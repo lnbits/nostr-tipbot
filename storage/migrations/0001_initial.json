@@ -1,0 +1,187 @@
+{
+  "operations": [
+    {
+      "op": "create_table",
+      "table": "bots",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "value_json",
+          "type": "string"
+        },
+        {
+          "name": "groups_json",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "sockets_json",
+          "type": "string",
+          "default": ""
+        }
+      ]
+    },
+    {
+      "op": "create_table",
+      "table": "messages",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "value_json",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "op": "create_table",
+      "table": "wallets",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "wallet_id",
+          "type": "string"
+        },
+        {
+          "name": "manual_only",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "profile_at",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "profile_id",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "lookup_after",
+          "type": "integer",
+          "default": 0
+        },
+        {
+          "name": "about",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "picture",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "npub",
+          "type": "string",
+          "default": ""
+        }
+      ]
+    },
+    {
+      "op": "create_table",
+      "table": "commands",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "status",
+          "type": "string"
+        },
+        {
+          "name": "next_check",
+          "type": "integer"
+        },
+        {
+          "name": "value_json",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "op": "create_table",
+      "table": "invoices",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "value_json",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "op": "create_table",
+      "table": "envelopes",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "generation",
+          "type": "integer"
+        },
+        {
+          "name": "pending",
+          "type": "boolean"
+        },
+        {
+          "name": "attempts",
+          "type": "integer"
+        },
+        {
+          "name": "expires",
+          "type": "integer"
+        },
+        {
+          "name": "origin",
+          "type": "string"
+        },
+        {
+          "name": "failed",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    },
+    {
+      "op": "create_table",
+      "table": "relay_sessions",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "value_json",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "closing",
+          "type": "boolean",
+          "default": false
+        }
+      ]
+    }
+  ]
+}

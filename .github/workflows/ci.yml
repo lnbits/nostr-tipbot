@@ -1,0 +1,49 @@
+name: Test Rust extension
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install WASM target
+        run: rustup target add wasm32-wasip2
+      - run: make check package
+      - uses: actions/checkout@v7
+        with:
+          repository: lnbits/lnbits
+          ref: 0839d4c2327a06edb6094714949f8a2d96615f6d
+          path: .ci/lnbits
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: '3.12'
+          working-directory: .ci/lnbits
+          cache-dependency-glob: .ci/lnbits/uv.lock
+      - run: uv sync --locked
+        working-directory: .ci/lnbits
+      - name: Exercise packaged WASM against LNbits
+        env:
+          NOSTRTIPBOT_PACKAGE_ROOT: ${{ runner.temp }}/package/nostrtipbot
+          PYTHONPATH: ${{ github.workspace }}/.ci/lnbits
+        run: |
+          unzip -q dist/nostrtipbot.zip -d "$RUNNER_TEMP/package"
+          make check-host PYTHON="$PYTHONPATH/.venv/bin/python"
+      - run: make check-relay
+      - name: Hash the verified archive
+        working-directory: dist
+        run: sha256sum nostrtipbot.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nostrtipbot
+          path: |
+            dist/nostrtipbot.zip
+            dist/SHA256SUMS

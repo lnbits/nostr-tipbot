@@ -1,0 +1,40 @@
+/* Let the LNbits page background show through the sandboxed frame. */
+body.body--light,
+body.body--dark {
+  background: transparent;
+}
+
+#nostrtipbot main {
+  max-width: 70rem;
+  margin-inline: auto;
+}
+
+.nostrtipbot-grow {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.nostrtipbot-users table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.nostrtipbot-users td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.nostrtipbot-users th:last-child {
+  width: 7rem;
+}
+
+@media (max-width: 599px) {
+  .nostrtipbot-users.q-table__container :is(th, td) {
+    padding-inline: 4px;
+  }
+}
+
+.nostrtipbot-relays td:first-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

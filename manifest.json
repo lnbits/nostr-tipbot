@@ -1,0 +1,9 @@
+{
+  "repos": [
+    {
+      "id": "nostrtipbot",
+      "organisation": "lnbits",
+      "repository": "nostr-tipbot"
+    }
+  ]
+}

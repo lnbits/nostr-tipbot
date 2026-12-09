@@ -1,0 +1,8 @@
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/Cargo.lock export-ignore
+/Cargo.toml export-ignore
+/Makefile export-ignore
+/dev export-ignore
+/src export-ignore
