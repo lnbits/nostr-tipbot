@@ -23,7 +23,7 @@ check-host: build
 	$(MAKE) test-component
 
 test-component:
-	$(PYTHON) -m pytest -o addopts= -q --confcutdir=dev/test dev/test/test_component.py
+	$(PYTHON) -m pytest -o addopts= -q --confcutdir=dev/test dev/test
 
 check-relay: package
 	$(MAKE) test-relay

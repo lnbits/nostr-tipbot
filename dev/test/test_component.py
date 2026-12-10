@@ -2,9 +2,7 @@
 
 import asyncio
 import json
-import os
 import time
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -15,7 +13,6 @@ import pytest
 from nostr_events import gift, invitation, member_tags, pub, signed, unwrap
 from recipient_relay import RecipientRelay
 
-ROOT = Path(os.environ.get("NOSTRTIPBOT_PACKAGE_ROOT", Path(__file__).resolve().parents[2]))
 RELAY = "wss://chat.example"
 SECOND = "wss://second.example"
 THIRD = "wss://third.example"
@@ -207,43 +204,8 @@ class RelayHarness:
 
 
 @pytest.fixture
-def anyio_backend():
-    return "asyncio"
-
-
-@pytest.fixture
-async def relay(tmp_path, monkeypatch):
-    # Set these before the first LNbits import creates any database or instance keys.
-    monkeypatch.setenv("LNBITS_DATA_FOLDER", str(tmp_path))
-    monkeypatch.setenv("LNBITS_DATABASE_URL", "")
-    import lnbits.db as db
-    from lnbits.core.wasm_ext.api.permissions import validate_wasm_extension_permissions
-    from lnbits.core.wasm_ext.storage.crud import _run_storage_migration
-    from lnbits.core.wasm_ext.wasm.loader import load_wasm_extension
-    from lnbits.settings import settings
-
-    monkeypatch.setattr(db, "DB_TYPE", db.SQLITE)
-    monkeypatch.setattr(settings, "lnbits_database_url", None)
-    monkeypatch.setattr(settings, "lnbits_data_folder", str(tmp_path))
-    monkeypatch.setattr(settings, "lnbits_allowed_currencies", ["USD", "EUR"])
-    extensions = tmp_path / "extensions"
-    extensions.mkdir()
-    (extensions / "nostrtipbot").symlink_to(ROOT, target_is_directory=True)
-    monkeypatch.setattr(settings, "lnbits_wasm_extensions_path", str(extensions))
-    async with db.Database("ext_nostrtipbot").connect() as conn:
-        for migration in sorted((ROOT / "storage/migrations").glob("*.json")):
-            await _run_storage_migration(conn, migration)
-    ext = load_wasm_extension("nostrtipbot", ROOT)
-    raw_config = json.loads((ROOT / "config.json").read_text())
-    assert raw_config["admin_only"] is True
-    assert ext.config.events.on_websocket == "relay-event"
-    assert "websocket.connect" in {perm.id for perm in ext.config.permissions}
-    info = SimpleNamespace(id="nostrtipbot", is_admin_only=raw_config["admin_only"])
-    validate_wasm_extension_permissions(info, ext.config.permissions, ext.config)
-    info.is_admin_only = False
-    with pytest.raises(ValueError, match="admin-only"):
-        validate_wasm_extension_permissions(info, ext.config.permissions, ext.config)
-    return RelayHarness(ext)
+def relay(packaged_extension):
+    return RelayHarness(packaged_extension)
 
 
 @pytest.mark.anyio
@@ -936,7 +898,7 @@ async def test_personal_inbox_with_public_room_through_relay(relay):
 
 @pytest.mark.anyio
 async def test_wallet_commands_use_verified_authors_and_real_wallets(
-    relay, monkeypatch
+    relay, wallet_backend, monkeypatch
 ):
     from bolt11 import decode
 
@@ -944,20 +906,10 @@ async def test_wallet_commands_use_verified_authors_and_real_wallets(
     from lnbits.core.crud.payments import get_standalone_payment
     from lnbits.core.crud.users import create_account
     from lnbits.core.crud.wallets import get_wallets
-    from lnbits.core.db import db as core_db
-    from lnbits.core.helpers import migrate_databases
     from lnbits.core.models.extensions import UserExtension
     from lnbits.core.services.payments import update_wallet_balance
     from lnbits.core.wasm_ext.wasm.events import _wasm_invoice_paid_payload
-    from lnbits.db import Database
-    from lnbits.wallets.fake import FakeWallet
 
-    monkeypatch.setattr(core_db, "engine", Database("database").engine)
-    backend = FakeWallet()
-    monkeypatch.setattr(
-        "lnbits.core.services.payments.get_funding_source", lambda: backend
-    )
-    await migrate_databases()
     account = await create_account()
     relay.user = account.id
     await create_user_extension(
@@ -1086,7 +1038,7 @@ async def test_wallet_commands_use_verified_authors_and_real_wallets(
     assert await dm_text(alice) == "Your invoice for 15 sats was paid."
 
     # Resolve a Lightning address through the normal host, using an offline payee.
-    external = await backend.create_invoice(9, memo="external")
+    external = await wallet_backend.create_invoice(9, memo="external")
     callback = AsyncMock(
         return_value=(
             SimpleNamespace(description="tip"),
