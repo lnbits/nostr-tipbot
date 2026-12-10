@@ -3,25 +3,29 @@ use crate::identifiers::pubkey;
 pub const HELP: &str = concat!(
     "/price [EUR] — bitcoin price (defaults to USD)\n",
     "/invoice 1000 [note] — receive 1,000 sats and get a paid notification\n",
+    "/invoice EUR 5 [note] — request the equivalent in sats\n",
     "/lnaddress — get your wallet’s Lightning address in a private DM\n",
-    "/balance — get your balance in a private DM\n",
+    "/balance [EUR] — privately show sats and optionally their fiat value\n",
     "/history [1-100] — get your latest tips privately (default 10)\n",
+    "/tips — reply to a message to see its confirmed tip count and total sats\n",
     "/tip 100 [memo] — reply to a message to tip its author\n",
     "/tip <npub or Lightning address> 100 [memo] — send 100 sats\n",
     "/tip <npub or Lightning address> EUR 5.50 [memo] — send the equivalent in sats\n",
     "Tips to an npub also send the recipient a private receipt.\n",
     "/tip <BOLT11 invoice> [memo] — pay the amount on the invoice\n",
-    "In a group, mention the bot before /tip to choose which bot pays.\n",
+    "/pay <BOLT11 invoice> [memo] — pay the invoice\n",
+    "In a group, mention the bot before /tip or /pay to choose which bot pays.\n",
     "/help — show these commands",
 );
 pub const MAX_SATS: u64 = 9_007_199_254_740;
 pub enum Command {
     Price(String),
     Help,
-    Balance,
+    Balance(Option<String>),
+    Tips,
     LightningAddress,
     History(u32),
-    Invoice(u64, String),
+    Invoice(Amount, String),
     Tip {
         target: Target,
         amount: Amount,
@@ -32,7 +36,10 @@ pub enum Command {
 }
 pub enum Target {
     Reply,
-    Person(String),
+    Person {
+        key: String,
+        reply_message: Option<String>,
+    },
     Address(String),
     Invoice(String),
 }
@@ -61,6 +68,16 @@ fn fiat(value: &str) -> bool {
         && whole.bytes().all(|c| c.is_ascii_digit())
         && frac.is_none_or(|f| !f.is_empty() && f.bytes().all(|c| c.is_ascii_digit()))
         && value.bytes().any(|c| matches!(c, b'1'..=b'9'))
+}
+fn parse_amount<'a>(args: &'a [&'a str]) -> Option<(Amount, &'a [&'a str])> {
+    match args {
+        [code, value, rest @ ..] if currency(code) && fiat(value) => Some((
+            Amount::Fiat(code.to_ascii_uppercase(), (*value).into()),
+            rest,
+        )),
+        [value, rest @ ..] => Some((Amount::Sats(sats(value)?), rest)),
+        _ => None,
+    }
 }
 fn identifier(s: &str) -> &str {
     s.strip_prefix('@')
@@ -107,13 +124,18 @@ pub fn parse(input: &str, npub: &str, public: &str) -> Option<Command> {
     let (verb, tail) = args.split_first()?;
     args = tail;
     let verb = verb.to_ascii_lowercase();
-    if verb != "/tip" && args.last().is_some_and(|s| is_self(s)) {
+    if !matches!(verb.as_str(), "/tip" | "/pay") && args.last().is_some_and(|s| is_self(s)) {
         args = &args[..args.len() - 1];
     }
     match verb.as_str() {
         "/help" if args.is_empty() => Some(Command::Help),
         "/lnaddress" if args.is_empty() => Some(Command::LightningAddress),
-        "/balance" if args.is_empty() => Some(Command::Balance),
+        "/balance" => Some(match args {
+            [] => Command::Balance(None),
+            [code] if currency(code) => Command::Balance(Some(code.to_ascii_uppercase())),
+            _ => Command::Usage("Usage: /balance or /balance EUR"),
+        }),
+        "/tips" if args.is_empty() => Some(Command::Tips),
         "/price" => {
             if input.len() > 2048 {
                 return None;
@@ -145,58 +167,63 @@ pub fn parse(input: &str, npub: &str, public: &str) -> Option<Command> {
             }
             _ => Command::Usage("Usage: /history or /history 1–100"),
         }),
-        "/invoice" => Some(match args {
-            [n, words @ ..] if sats(n).is_some() => {
-                let note = words.join(" ");
-                if note.chars().count() > 512 {
-                    Command::Usage("Invoice notes can contain up to 512 characters.")
-                } else {
-                    Command::Invoice(sats(n)?, note)
-                }
-            }
-            _ => Command::Usage("Usage: /invoice 1000 [note]"),
-        }),
-        "/tip" => {
+        "/invoice" => {
+            let Some((amount, tail)) = parse_amount(args) else {
+                return Some(Command::Usage(
+                    "Usage: /invoice 1000 [note] or /invoice EUR 5 [note]",
+                ));
+            };
+            let note = tail.join(" ");
+            Some(if note.chars().count() > 512 {
+                Command::Usage("Invoice notes can contain up to 512 characters.")
+            } else {
+                Command::Invoice(amount, note)
+            })
+        }
+        "/tip" | "/pay" => {
+            let pay = verb == "/pay";
+            let usage = if pay {
+                "Usage: /pay <BOLT11 invoice> [memo]"
+            } else {
+                USAGE
+            };
             let Some((dest, tail)) = args.split_first() else {
-                return Some(Command::Usage(USAGE));
+                return Some(Command::Usage(usage));
             };
             let tag = dest.to_ascii_lowercase();
-            let target = if sats(dest).is_some() || currency(dest) {
-                Target::Reply
-            } else if let Some(key) = pubkey(identifier(dest)) {
-                Target::Person(key)
-            } else if lightning_address(dest) {
-                Target::Address((*dest).into())
-            } else if dest.len() <= 8192
+            let (target, amount) = if dest.len() <= 8192
                 && tag.bytes().all(|c| c.is_ascii_alphanumeric())
                 && ["lnbc", "lntb"].iter().any(|p| tag.starts_with(p))
             {
-                Target::Invoice((*dest).into())
+                args = tail;
+                (Target::Invoice((*dest).into()), Amount::Encoded)
+            } else if pay {
+                return Some(Command::Usage(usage));
             } else {
-                return Some(Command::Usage(USAGE));
-            };
-            if !matches!(target, Target::Reply) {
-                args = tail;
-            }
-            let amount = if matches!(target, Target::Invoice(_)) {
-                Amount::Encoded
-            } else if let [cur, n, tail @ ..] = args
-                && currency(cur)
-                && fiat(n)
-            {
-                args = tail;
-                Amount::Fiat(cur.to_ascii_uppercase(), (*n).into())
-            } else if let [n, tail @ ..] = args
-                && let Some(n) = sats(n)
-            {
-                args = tail;
-                Amount::Sats(n)
-            } else {
-                return Some(Command::Usage(USAGE));
+                let target = if sats(dest).is_some() || currency(dest) {
+                    Target::Reply
+                } else if let Some(key) = pubkey(identifier(dest)) {
+                    Target::Person {
+                        key,
+                        reply_message: None,
+                    }
+                } else if lightning_address(dest) {
+                    Target::Address((*dest).into())
+                } else {
+                    return Some(Command::Usage(usage));
+                };
+                if !matches!(target, Target::Reply) {
+                    args = tail;
+                }
+                let Some((amount, rest)) = parse_amount(args) else {
+                    return Some(Command::Usage(usage));
+                };
+                args = rest;
+                (target, amount)
             };
             let memo = args.join(" ");
             Some(if memo.chars().count() > 512 {
-                Command::Usage(USAGE)
+                Command::Usage(usage)
             } else {
                 Command::Tip {
                     target,
@@ -227,12 +254,52 @@ mod tests {
             ));
         }
         assert!(
-            matches!(parse("/invoice 5", "npub", "key"), Some(Command::Invoice(5, note)) if note.is_empty())
+            matches!(parse("/invoice 5", "npub", "key"), Some(Command::Invoice(Amount::Sats(5), note)) if note.is_empty())
         );
         for (size, valid) in [(512, true), (513, false)] {
             let cmd = parse(&format!("/invoice 5 {}", "é".repeat(size)), "npub", "key");
-            assert_eq!(matches!(cmd, Some(Command::Invoice(5, _))), valid);
+            assert_eq!(
+                matches!(cmd, Some(Command::Invoice(Amount::Sats(5), _))),
+                valid
+            );
         }
+    }
+
+    #[test]
+    fn fiat_invoices_and_balances_accept_currency_codes() {
+        assert!(
+            matches!(parse("/invoice eur 5.50 two coffees", "npub", "key"),
+            Some(Command::Invoice(Amount::Fiat(c, n), note)) if c == "EUR" && n == "5.50" && note == "two coffees")
+        );
+        assert!(matches!(parse("/balance uSd", "npub", "key"),
+            Some(Command::Balance(Some(c))) if c == "USD"));
+        for invalid in [
+            "/invoice EUR",
+            "/invoice EUR 1e4",
+            "/invoice -1",
+            "/balance EURO",
+            "/balance EUR 5",
+        ] {
+            assert!(matches!(
+                parse(invalid, "npub", "key"),
+                Some(Command::Usage(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn pay_only_accepts_invoice_targets_and_keeps_addressing() {
+        for invalid in ["/pay", "/pay 37", "/pay alice@example.com 50", "/pay EUR 5"] {
+            assert!(matches!(
+                parse(invalid, "npub", "key"),
+                Some(Command::Usage(_))
+            ));
+        }
+        assert!(
+            matches!(parse("nostr:npub /pay lnbc123 coffee", "npub", "key"),
+            Some(Command::Tip {target: Target::Invoice(invoice), amount: Amount::Encoded, addressed: true, memo})
+            if invoice == "lnbc123" && memo == "coffee")
+        );
     }
 
     #[test]

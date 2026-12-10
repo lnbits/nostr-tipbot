@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "tables": {
     "bots": {
       "fields": [
@@ -204,6 +204,16 @@
         {
           "name": "position",
           "type": "integer"
+        },
+        {
+          "name": "reply_message",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "name": "reply_total_sats",
+          "type": "string",
+          "default": "0"
         }
       ]
     },

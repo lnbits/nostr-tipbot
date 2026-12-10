@@ -1,0 +1,24 @@
+{
+  "operations": [
+    {
+      "op": "add_field",
+      "table": "tip_history",
+      "field": "reply_message",
+      "type": "string",
+      "default": ""
+    },
+    {
+      "op": "add_field",
+      "table": "tip_history",
+      "field": "reply_total_sats",
+      "type": "string",
+      "default": "0"
+    },
+    {
+      "op": "create_index",
+      "table": "tip_history",
+      "name": "tip_history_reply_message",
+      "field": "reply_message"
+    }
+  ]
+}
