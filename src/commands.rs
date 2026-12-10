@@ -3,6 +3,7 @@ use crate::identifiers::pubkey;
 pub const HELP: &str = concat!(
     "/price [EUR] — bitcoin price (defaults to USD)\n",
     "/invoice 1000 [note] — receive 1,000 sats and get a paid notification\n",
+    "/lnaddress — get your wallet’s Lightning address in a private DM\n",
     "/balance — get your balance in a private DM\n",
     "/history [1-100] — get your latest tips privately (default 10)\n",
     "/tip 100 [memo] — reply to a message to tip its author\n",
@@ -18,6 +19,7 @@ pub enum Command {
     Price(String),
     Help,
     Balance,
+    LightningAddress,
     History(u32),
     Invoice(u64, String),
     Tip {
@@ -110,6 +112,7 @@ pub fn parse(input: &str, npub: &str, public: &str) -> Option<Command> {
     }
     match verb.as_str() {
         "/help" if args.is_empty() => Some(Command::Help),
+        "/lnaddress" if args.is_empty() => Some(Command::LightningAddress),
         "/balance" if args.is_empty() => Some(Command::Balance),
         "/price" => {
             if input.len() > 2048 {

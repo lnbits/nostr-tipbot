@@ -23,6 +23,7 @@ interface host {
   }
   record invoice-response { payment-hash: string, payment-request: string, checking-id: string }
   record wallet-request { wallet-id: string }
+  record lightning-address-response { lightning-address: option<string> }
   record balance-response {
     wallet-id: string, name: string, currency: option<string>, balance-msat: s64,
     balance-sat: s64, withdrawable-msat: s64, withdrawable-sat: s64,
@@ -46,6 +47,7 @@ interface host {
   record create-wallet-request { name: option<string> }
   create-wallet: func(request: create-wallet-request) -> wallet-request;
   refresh-payment: func(request: refresh-payment-request) -> refresh-payment-response;
+  get-lightning-address: func(request: wallet-request) -> lightning-address-response;
   wallet-balance: func(request: wallet-request) -> balance-response;
   create-invoice: func(request: invoice-request) -> invoice-response;
   pay-invoice: func(request: pay-request) -> pay-response;

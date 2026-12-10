@@ -296,7 +296,10 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
     }
     remember_author(bot, e, &channel, clock);
     let shared = !matches!(&channel,Channel::Direct(peers) if peers.len()==1);
-    if matches!(cmd, Command::Balance | Command::History(_)) {
+    if matches!(
+        cmd,
+        Command::Balance | Command::History(_) | Command::LightningAddress
+    ) {
         channel = Channel::Direct(vec![e.pubkey.clone()]);
     }
     crate::delivery::prune(bot);
@@ -318,6 +321,7 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
     }
     let content = match &cmd {
         Command::Help => commands::HELP.into(),
+        Command::LightningAddress => crate::wallets::lightning_address(bot, &e.pubkey),
         Command::History(limit) => crate::wallets::history(bot, &e.pubkey, *limit),
         Command::Usage(s) => (*s).into(),
         Command::Price(cur) => {

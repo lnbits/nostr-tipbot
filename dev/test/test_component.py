@@ -909,6 +909,7 @@ async def test_wallet_commands_use_verified_authors_and_real_wallets(
     from lnbits.core.models.extensions import UserExtension
     from lnbits.core.services.payments import update_wallet_balance
     from lnbits.core.wasm_ext.wasm.events import _wasm_invoice_paid_payload
+    from lnbits.settings import settings
 
     account = await create_account()
     relay.user = account.id
@@ -935,6 +936,17 @@ async def test_wallet_commands_use_verified_authors_and_real_wallets(
     await relay.frame(["EVENT", "rooms", post(bob, "/help")])
     assert "/tip" in relay.published(9)[-1]["content"]
     assert not await get_wallets(account.id)
+    with monkeypatch.context() as address_settings:
+        address_settings.setattr(settings, "lnbits_ln_address_mode", "core_first")
+        address_settings.setattr(settings, "lnbits_baseurl", "https://pay.example.com")
+        await relay.frame(["EVENT", "rooms", post(bob, "/lnaddress")])
+        (wallet,) = await get_wallets(account.id)
+        assert wallet.lightning_address
+        assert await dm_text(bob) == f"{wallet.lightning_address}@pay.example.com"
+        address_settings.setattr(settings, "lnbits_ln_address_mode", "extension_only")
+        await relay.frame(["EVENT", "rooms", post(bob, "/lnaddress", relay.now + 1)])
+        assert await dm_text(bob) == "Lightning addresses are unavailable on this LNbits instance."
+        assert len(relay.published(9)) == 1
     await relay.frame(["EVENT", "rooms", post(bob, "/balance")])
     assert await dm_text(bob) == "Your balance: 0 sats."
     assert len(relay.published(9)) == 1

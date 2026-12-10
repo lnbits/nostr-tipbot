@@ -194,6 +194,15 @@ pub fn history(bot: &Bot, key: &str, limit: u32) -> String {
         lines.join("\n")
     }
 }
+pub fn lightning_address(bot: &Bot, key: &str) -> String {
+    let Some(wallet_id) = wallet(bot, key) else {
+        return UNAVAILABLE.into();
+    };
+    host::get_lightning_address(&host::WalletRequest { wallet_id })
+        .lightning_address
+        .unwrap_or_else(|| "Lightning addresses are unavailable on this LNbits instance.".into())
+}
+
 fn wallet(bot: &Bot, key: &str) -> Option<String> {
     let id = format!("{}:{key}", bot.id);
     if let Some(binding) = get("wallets", &id)

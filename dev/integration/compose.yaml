@@ -1,7 +1,7 @@
 x-core: &core
-  image: nostrtipbot-test-core:0839d4c
+  image: nostrtipbot-test-core:f4ca133
   build:
-    context: https://github.com/lnbits/lnbits.git#0839d4c2327a06edb6094714949f8a2d96615f6d
+    context: https://github.com/lnbits/lnbits.git#f4ca1332465cbe62d8508a0a1aeed7f9f594720c
   working_dir: /app
 
 services:
