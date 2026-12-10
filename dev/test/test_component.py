@@ -1219,6 +1219,112 @@ async def test_wallet_commands_use_verified_authors_and_real_wallets(
 
 
 @pytest.mark.anyio
+async def test_fiat_commands_and_confirmed_message_tips(relay, wallet_backend):
+    from bolt11 import decode
+
+    from lnbits.core.crud.extensions import create_user_extension
+    from lnbits.core.crud.users import create_account
+    from lnbits.core.crud.wallets import get_wallets
+    from lnbits.core.models.extensions import UserExtension
+    from lnbits.core.services.payments import update_wallet_balance
+    from lnbits.core.wasm_ext.storage.crud import storage_delete_row
+
+    account = await create_account()
+    relay.user = account.id
+    await create_user_extension(
+        UserExtension(user=account.id, extension="nostrtipbot", active=True)
+    )
+    sender, author = sdk.Keys.generate(), sdk.Keys.generate()
+    bot = await relay.call("get-state")
+    address = f"nostr:{bot['npub']}"
+    room, other = (f"34550:{pub(author)}:{name}" for name in ("a", "b"))
+    await relay.call("save-settings", {"relays": [RELAY, SECOND], "rooms": [room, other]})
+    await relay.call("set-running", {"running": True})
+    for url in (RELAY, SECOND):
+        await relay.maintain(url)
+
+    async def post(who, text, *tags, where=room):
+        relay.now += 1
+        event = signed(who, 9, [["a", where], *tags], text, relay.now)
+        await relay.frame(["EVENT", "rooms", event])
+        return event
+
+    def answer():
+        return relay.published(9)[-1]["content"]
+
+    await post(sender, "/balance EUR")
+    private = await unwrap(sender, relay.published(1059)[-1])
+    assert private.rumor().content() == "Your balance: 0 sats (≈ 0.00 EUR)."
+    assert not relay.published(9)
+    (wallet,) = await get_wallets(account.id)
+    await update_wallet_balance(wallet, 5500)
+    await post(sender, "/balance EUR")
+    private = await unwrap(sender, relay.published(1059)[-1])
+    assert private.rumor().content() == "Your balance: 5500 sats (≈ 5.00 EUR)."
+    await post(sender, "/balance XYZ")
+    private = await unwrap(sender, relay.published(1059)[-1])
+    assert "5500 sats. Unsupported currency: XYZ." in private.rumor().content()
+    assert not relay.published(9)
+
+    original = await post(author, "Coffee")
+    marker = ["q", original["id"], RELAY, pub(author)]
+    await post(sender, "/tips", marker)
+    assert answer() == "0 tips · 0 sats"
+    await post(sender, f"{address} /tip 99999", marker)
+    assert "Insufficient funds" in answer()
+    await post(sender, "/invoice XYZ 5")
+    assert "Unsupported currency" in answer()
+    await post(author, "/invoice eur 0.255 coffee")
+    invoice = answer()
+    assert decode(invoice).amount_msat == 280000
+    assert decode(invoice).description == "coffee"
+    await post(sender, f"/pay {invoice}", marker)
+    assert "Mention this bot" in answer()
+    payment = await post(sender, f"{address} /pay {invoice} coffee", marker)
+    assert answer() == "Sent 280 sats."
+    await relay.frame(["EVENT", "rooms", payment], SECOND)
+    assert relay.published(9, SECOND)[-1]["content"] == "Sent 280 sats."
+    await post(sender, "/tips", marker)
+    assert answer() == "0 tips · 0 sats"
+
+    first = await post(sender, f"{address} /tip 1000", marker)
+    await relay.frame(["EVENT", "rooms", first], SECOND)
+    await post(sender, "/tips", marker)
+    assert answer() == "1 tip · 1,000 sats"
+    native_host = relay.host
+
+    def pending_host(api):
+        native = native_host(api)
+
+        async def invoke(name, raw=None):
+            result = await native.invoke(name, raw)
+            if name == "wallet.pay_invoice":
+                return {**result, "success": False, "pending": True}
+            return result
+
+        return SimpleNamespace(invoke=invoke)
+
+    with patch.object(relay, "host", pending_host):
+        await post(sender, f"{address} /tip 200", marker)
+    assert "Checking your 200 sat tip" in answer()
+    await post(sender, "/tips", marker)
+    assert answer() == "1 tip · 1,000 sats"
+    relay.now += 60
+    await relay.call("check-payments")
+    bot_key = sdk.PublicKey.parse(bot["npub"]).to_hex()
+    await storage_delete_row(
+        "nostrtipbot", "reply_targets", f"{bot_key}:{original['id']}", account.id
+    )
+    await post(sender, "/tips", marker)
+    assert answer() == "2 tips · 1,200 sats"
+    await post(sender, "/tips", marker, where=other)
+    assert answer() == "0 tips · 0 sats"
+    await post(sender, "/tips")
+    assert "Reply to one message" in answer()
+    assert {w.balance for w in await get_wallets(account.id)} == {4020, 1480}
+
+
+@pytest.mark.anyio
 async def test_bot_and_registered_profiles(relay):
     profile = {
         "name": "Nostr Tipbot",

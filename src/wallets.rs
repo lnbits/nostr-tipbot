@@ -27,6 +27,8 @@ struct Entry {
     fiat: Option<(String, String)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_message: Option<String>,
     wallet_id: String,
     hash: String,
     reply: String,
@@ -110,13 +112,17 @@ impl Entry {
                 .map(|s| s.chars().take(64).collect())
                 .unwrap_or_else(|| "Lightning invoice".into())
         });
-        put(
-            "tip_history",
-            json!({
-                "id":self.id, "sender":self.sender, "recipient":recipient.unwrap_or_default(),
-                "sent_to":sent_to, "received_from":short_npub(&self.sender), "amount":amount, "position":position
-            }),
-        );
+        let mut row = json!({
+            "id":self.id, "sender":self.sender, "recipient":recipient.unwrap_or_default(),
+            "sent_to":sent_to, "received_from":short_npub(&self.sender), "amount":amount, "position":position
+        });
+        if let Some(message) = &self.reply_message {
+            let (total, _, _) = message_totals(message);
+            row["reply_message"] = json!(message);
+            row["reply_total_sats"] = json!((total + u128::from(self.amount)).to_string());
+        }
+        // Persist the running total in the same row as the unique confirmed tip.
+        put("tip_history", row);
     }
 
     fn pending_text(&self) -> String {
@@ -146,6 +152,42 @@ pub fn import_history(bot: &Bot) -> bool {
         put("commands", row);
     }
     total > 8
+}
+
+fn message_totals(message: &str) -> (u128, u64, Option<String>) {
+    let (rows, count) = page(
+        "tip_history",
+        json!({"reply_message": message}),
+        "position",
+        1,
+        0,
+        "",
+    );
+    match rows.first() {
+        Some(row) => (
+            string(row, "reply_total_sats")
+                .parse()
+                .expect("Invalid stored reply tip total"),
+            count,
+            Some(string(row, "recipient").to_owned()),
+        ),
+        None => (0, 0, None),
+    }
+}
+
+pub fn message_tips(message: &str, hint: Option<&str>) -> String {
+    let (total, count, recipient) = message_totals(message);
+    if hint
+        .zip(recipient.as_deref())
+        .is_some_and(|(key, author)| key != author)
+    {
+        return "The reply does not match the author of that message.".into();
+    }
+    let unit = if count == 1 { "tip" } else { "tips" };
+    format!(
+        "{count} {unit} · {} sats",
+        money::grouped_digits(&total.to_string())
+    )
 }
 
 pub fn history(bot: &Bot, key: &str, limit: u32) -> String {
@@ -261,6 +303,25 @@ pub fn remember(bot: &Bot, event: &str, url: &str) {
         }
     }
 }
+fn exchange_rate(currency: &str) -> Result<f64, String> {
+    if !currencies::list_currencies()
+        .currencies
+        .iter()
+        .any(|code| code == currency)
+    {
+        return Err(format!("Unsupported currency: {currency}."));
+    }
+    let rate = currencies::rate(&currencies::Code {
+        currency: currency.into(),
+    })
+    .rate;
+    if rate.is_finite() && rate > 0.0 {
+        Ok(rate)
+    } else {
+        Err(format!("Exchange rate unavailable for {currency}."))
+    }
+}
+
 pub fn execute(bot: &Bot, event: &Event, cmd: &Command, url: &str) -> String {
     let id = format!("{}:{}", bot.id, event.id);
     let clock = now();
@@ -283,49 +344,48 @@ pub fn execute(bot: &Bot, event: &Event, cmd: &Command, url: &str) -> String {
         origins: BTreeSet::from([url.into()]),
         ..Default::default()
     };
-    match cmd {
-        Command::Balance => e.name = "balance".into(),
-        Command::Invoice(n, _) => {
+    let amount = match cmd {
+        Command::Balance(_) => {
+            e.name = "balance".into();
+            None
+        }
+        Command::Invoice(amount, _) => {
             e.name = "invoice".into();
-            e.amount = *n;
+            Some(amount)
         }
         Command::Tip { target, amount, .. } => {
             e.name = "tip".into();
             if let Target::Address(address) = target {
                 e.address = Some(address.clone());
             }
-            if let Target::Person(person) = target {
-                if bot.banned.contains(person) {
+            if let Target::Person { key, reply_message } = target {
+                if bot.banned.contains(key) {
                     return "This recipient is blocked.".into();
                 }
-                if person == &event.pubkey {
+                if key == &event.pubkey {
                     return "Choose a different recipient.".into();
                 }
-                e.recipient = Some(person.clone());
+                e.recipient = Some(key.clone());
+                e.reply_message = reply_message.clone();
             }
-            match amount {
-                Amount::Sats(n) => e.amount = *n,
-                Amount::Encoded => {}
-                Amount::Fiat(cur, val) => {
-                    if !currencies::list_currencies().currencies.contains(cur) {
-                        return e.done(&format!("Unsupported currency: {cur}."));
-                    }
-                    let rate = currencies::rate(&currencies::Code {
-                        currency: cur.clone(),
-                    })
-                    .rate;
-                    if !rate.is_finite() || rate <= 0.0 {
-                        return e.done(&format!("Exchange rate unavailable for {cur}."));
-                    }
-                    let Some(n) = money::fiat_sats(val, rate) else {
-                        return e.done("Choose an amount between 1 sat and the supported maximum.");
-                    };
-                    e.amount = n;
-                    e.fiat = Some((cur.clone(), val.clone()));
-                }
-            }
+            Some(amount)
         }
         _ => unreachable!("Only wallet commands are dispatched here"),
+    };
+    match amount {
+        Some(Amount::Sats(n)) => e.amount = *n,
+        Some(Amount::Fiat(cur, val)) => {
+            let rate = match exchange_rate(cur) {
+                Ok(rate) => rate,
+                Err(message) => return e.done(&message),
+            };
+            let Some(n) = money::fiat_sats(val, rate) else {
+                return e.done("Choose an amount between 1 sat and the supported maximum.");
+            };
+            e.amount = n;
+            e.fiat = Some((cur.clone(), val.clone()));
+        }
+        Some(Amount::Encoded) | None => {}
     }
     e.write("processing", clock + 60);
     if let Command::Tip {
@@ -374,8 +434,18 @@ pub fn execute(bot: &Bot, event: &Event, cmd: &Command, url: &str) -> String {
         wallet_id: sender_wallet.clone(),
     })
     .balance_sat;
-    if matches!(cmd, Command::Balance) {
-        return e.done(&format!("Your balance: {balance} sats."));
+    if let Command::Balance(currency) = cmd {
+        let reply = match currency {
+            None => format!("Your balance: {balance} sats."),
+            Some(cur) => match exchange_rate(cur) {
+                Ok(rate) => format!(
+                    "Your balance: {balance} sats (≈ {:.2} {cur}).",
+                    balance as f64 / rate
+                ),
+                Err(message) => format!("Your balance: {balance} sats. {message}"),
+            },
+        };
+        return e.done(&reply);
     }
     let Command::Tip { target, memo, .. } = cmd else {
         unreachable!()
@@ -389,7 +459,7 @@ pub fn execute(bot: &Bot, event: &Event, cmd: &Command, url: &str) -> String {
         memo.as_str()
     };
     let payment_request = match target {
-        Target::Person(key) => {
+        Target::Person { key, .. } => {
             let Some(dest) = wallet(bot, key) else {
                 return e.done(UNAVAILABLE);
             };

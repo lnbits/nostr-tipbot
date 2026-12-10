@@ -18,6 +18,10 @@ pub fn price_text(currency: &str, price: f64) -> String {
     }
     let price = format!("{price:.2}");
     let (whole, fraction) = price.split_once('.').unwrap_or((&price, "00"));
+    format!("1 BTC = {}.{fraction} {currency}", grouped_digits(whole))
+}
+
+pub fn grouped_digits(whole: &str) -> String {
     let mut result = String::new();
     for (i, c) in whole.chars().enumerate() {
         if i != 0 && (whole.len() - i).is_multiple_of(3) {
@@ -25,7 +29,7 @@ pub fn price_text(currency: &str, price: f64) -> String {
         }
         result.push(c);
     }
-    format!("1 BTC = {result}.{fraction} {currency}")
+    result
 }
 
 pub fn amount_text(sats: u64, fiat: Option<(&str, &str)>) -> String {

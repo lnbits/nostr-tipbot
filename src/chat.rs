@@ -214,7 +214,7 @@ fn remember_author(bot: &Bot, e: &Event, channel: &Channel, clock: u64) {
     );
 }
 
-fn reply_author(bot: &Bot, e: &Event, channel: &Channel) -> Option<String> {
+fn reply_reference<'a>(e: &'a Event, channel: &Channel) -> Option<(&'a str, Option<&'a str>)> {
     let mut refs = e.tags.iter().filter(|tag| {
         let marker = tag.get(3).map(String::as_str);
         match (tag[0].as_str(), channel) {
@@ -231,13 +231,29 @@ fn reply_author(bot: &Bot, e: &Event, channel: &Channel) -> Option<String> {
     if refs.next().is_some() || !hex(id, 64) {
         return None;
     }
+    let hint = tag
+        .get(if tag[0] == "q" { 3 } else { 4 })
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
+    Some((id, hint))
+}
+
+fn message_key(channel: &Channel, id: &str) -> String {
+    format!("{}:{id}", channel.conversation())
+}
+
+fn reply_payee(bot: &Bot, e: &Event, channel: &Channel) -> Option<Target> {
+    let (id, hint) = reply_reference(e, channel)?;
     let row = get("reply_targets", &format!("{}:{id}", bot.public))?;
     let author = row["author"].as_str()?;
-    let hint = tag.get(if tag[0] == "q" { 3 } else { 4 });
-    (row["conversation"] == channel.conversation()
-        && hint.is_none_or(|key| key.is_empty() || key == author))
-    .then(|| author.to_owned())
+    (row["conversation"] == channel.conversation() && hint.is_none_or(|key| key == author)).then(
+        || Target::Person {
+            key: author.to_owned(),
+            reply_message: Some(message_key(channel, id)),
+        },
+    )
 }
+
 fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
     if bot.banned.contains(&e.pubkey) {
         return;
@@ -255,11 +271,11 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
         target: target @ Target::Reply,
         ..
     } = &mut cmd
-        && let Some(key) = reply_author(bot, e, &channel)
+        && let Some(payee) = reply_payee(bot, e, &channel)
     {
-        *target = Target::Person(key);
+        *target = payee;
     }
-    let blocked = matches!(&cmd,Command::Tip{target:commands::Target::Person(p),..} if bot.banned.contains(p));
+    let blocked = matches!(&cmd,Command::Tip{target:Target::Person { key, .. },..} if bot.banned.contains(key));
     let cached = bot
         .outgoing
         .iter()
@@ -280,7 +296,7 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
         if !slots.is_empty() {
             if matches!(
                 cmd,
-                Command::Tip { .. } | Command::Balance | Command::Invoice(..)
+                Command::Tip { .. } | Command::Balance(_) | Command::Invoice(..)
             ) {
                 crate::wallets::remember(bot, &e.id, url);
             }
@@ -298,7 +314,7 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
     let shared = !matches!(&channel,Channel::Direct(peers) if peers.len()==1);
     if matches!(
         cmd,
-        Command::Balance | Command::History(_) | Command::LightningAddress
+        Command::Balance(_) | Command::History(_) | Command::LightningAddress
     ) {
         channel = Channel::Direct(vec![e.pubkey.clone()]);
     }
@@ -320,6 +336,10 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
         return;
     }
     let content = match &cmd {
+        Command::Tips => match reply_reference(e, &channel) {
+            Some((id, hint)) => crate::wallets::message_tips(&message_key(&channel, id), hint),
+            None => "Reply to one message in this chat with /tips.".into(),
+        },
         Command::Help => commands::HELP.into(),
         Command::LightningAddress => crate::wallets::lightning_address(bot, &e.pubkey),
         Command::History(limit) => crate::wallets::history(bot, &e.pubkey, *limit),
@@ -337,6 +357,14 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
                 )
             }
         }
+        Command::Tip {
+            target: Target::Invoice(_),
+            addressed: false,
+            ..
+        } if shared => format!(
+            "Mention this bot before paying an invoice in a group: nostr:{} /pay <invoice>",
+            bot.npub
+        ),
         Command::Tip {
             addressed: false, ..
         } if shared => format!(
