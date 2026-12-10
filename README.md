@@ -6,7 +6,7 @@ Tip and receive Lightning payments in a Nostr conversation. `/price` uses USD. `
 
 ## Set up a bot
 
-1. Install the admin-only WASM extension on an LNbits build with the Nostr host utilities, outbound WebSockets and the WASM wallet creation host method (branch `wasm-create-wallets`). The administrator approves the extension permissions and grants access to each operator.
+1. Install the admin-only WASM extension on an LNbits build with the Nostr host utilities, outbound WebSockets and the `wallet.create_wallet` and `wallet.get_lightning_address` host methods. The administrator approves the extension permissions and grants access to each operator.
 2. Open **Nostr Tipbot** to generate your bot identity. LNbits stores its private key in your owner-scoped extension database. The UI shows the public `npub`. Under **Bot identity**, its owner can select **Copy bot nsec** to back up the private key. Back up the LNbits database to preserve bot identities and private-group tickets.
 3. Expand **Relays** to see connection status and add or remove relay URLs. **Next retry** shows the local time at which a relay can be tried again. Failed attempts wait 1, 2, 3 minutes and so on, up to 10 minutes. **Reset** sets the wait back to one minute. The recovery job tries again on its first scheduled check after that time. New bots have `wss://relay.nostr.com` configured. Each bot supports up to 16 relays. To connect all 16, set **Outbound WebSockets per user** to 16 in Nostr Tipbot’s LNbits WASM runtime limits and approve 16 jobs for its `maintain` handler. Include one shared with each group you want the bot to hear. Configure public room addresses under **Settings**, then select **Start bot**. Removing the last relay stops the bot.
 4. Send a command by DM, invite the bot’s public key to an Anagram private group, or post in a configured public room. Send `/help` for the available commands. If several bots are present, use `nostr:<bot npub> /price EUR` to address one. Anagram profile mentions (`nostr:nprofile…`) work too.
@@ -32,6 +32,7 @@ The **Users** table includes senders and tip recipients with a wallet, plus peop
 | `/invoice 1000 coffee` | Create a 1,000-sat invoice with an optional note (up to 512 characters). The bot sends the requester a private DM when LNbits confirms payment. |
 | `/history [count]` | Privately list your latest completed tips sent and received, newest first. Defaults to 10. Accepts 1–100. |
 | `/tip 100 coffee` (in a reply) | Tip the author of the message you replied to. The memo is optional. |
+| `/lnaddress` | Receive your wallet’s Lightning address in a one-to-one DM. The LNbits instance must have core Lightning addresses enabled and a public `LNBITS_BASEURL`. |
 | `/balance` | Send the requester their balance in a one-to-one DM, including when asked in a group. |
 | `/tip <npub or Lightning address> EUR 5.50 coffee` | Convert €5.50 to whole sats at the LNbits rate and tip that amount. |
 | `/tip nostr:<npub> 100 thanks` | Send 100 sats to that Nostr user, creating their wallet on their first tip. An Anagram nprofile mention also works. |

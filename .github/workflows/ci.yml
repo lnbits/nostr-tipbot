@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: lnbits/lnbits
-          ref: 0839d4c2327a06edb6094714949f8a2d96615f6d
+          ref: f4ca1332465cbe62d8508a0a1aeed7f9f594720c
           path: .ci/lnbits
           persist-credentials: false
       - uses: astral-sh/setup-uv@v10.4.0
