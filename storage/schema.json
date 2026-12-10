@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "tables": {
     "bots": {
       "fields": [
@@ -104,6 +104,11 @@
         {
           "name": "value_json",
           "type": "string"
+        },
+        {
+          "name": "history_checked",
+          "type": "boolean",
+          "default": false
         }
       ]
     },
@@ -167,6 +172,58 @@
           "name": "closing",
           "type": "boolean",
           "default": false
+        }
+      ]
+    },
+    "tip_history": {
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "sender",
+          "type": "string"
+        },
+        {
+          "name": "recipient",
+          "type": "string"
+        },
+        {
+          "name": "sent_to",
+          "type": "string"
+        },
+        {
+          "name": "received_from",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "string"
+        },
+        {
+          "name": "position",
+          "type": "integer"
+        }
+      ]
+    },
+    "reply_targets": {
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "author",
+          "type": "string"
+        },
+        {
+          "name": "conversation",
+          "type": "string"
+        },
+        {
+          "name": "seen_at",
+          "type": "integer"
         }
       ]
     }

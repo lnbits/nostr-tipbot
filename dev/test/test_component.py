@@ -991,7 +991,26 @@ async def test_wallet_commands_use_verified_authors_and_real_wallets(
     assert sender.name == npub[:10] + "..." + npub[-5:]
     await update_wallet_balance(sender, 1000)
     mention = "nostr:" + alice.public_key().to_bech32()
-    tip = post(bob, f"nostr:{bot['npub']} /tip {mention} 100 coffee")
+    original = post(alice, "Coffee is ready.")
+    await relay.frame(["EVENT", "rooms", original])
+    marker = ["q", original["id"], RELAY, pub(alice)]
+
+    def reply_tip(tags, command):
+        return signed(bob, 9, [["a", room], *tags], command, relay.now)
+
+    for bad_tags in (
+        [],
+        [["q", "aa" * 32]],
+        [marker, marker],
+        [["q", original["id"], RELAY, pub(bob)]],
+    ):
+        await relay.frame(
+            ["EVENT", "rooms", reply_tip(bad_tags, f"nostr:{bot['npub']} /tip 100")]
+        )
+        assert "specify the recipient" in relay.published(9)[-1]["content"]
+    await relay.frame(["EVENT", "rooms", reply_tip([marker], "/tip 100")])
+    assert "Mention this bot" in relay.published(9)[-1]["content"]
+    tip = reply_tip([marker], f"nostr:{bot['npub']} /tip 100 coffee")
     await relay.frame(["EVENT", "rooms", tip])
     sent = relay.published(9)[-1]
     assert sent["content"] == "Sent 100 sats."
@@ -1016,9 +1035,10 @@ async def test_wallet_commands_use_verified_authors_and_real_wallets(
     assert relay.published(1059).count(receipt) == 1
     await relay.frame(["OK", receipt["id"], True, ""], SECOND)
 
-    await relay.frame(["EVENT", "rooms", post(alice, "/invoice 15")])
+    await relay.frame(["EVENT", "rooms", post(alice, "/invoice 15 lunch with Bob")])
     bolt11 = relay.published(9)[-1]["content"]
     assert decode(bolt11).amount_msat == 15000
+    assert decode(bolt11).description == "lunch with Bob"
     direct = post(bob, f"nostr:{bot['npub']} /tip {bolt11} lunch")
     await relay.call("save-settings", {**config, "banned": [alice_npub]})
     before = len(relay.published(1059))
@@ -1168,6 +1188,70 @@ async def test_wallet_commands_use_verified_authors_and_real_wallets(
     balances[alice_wallet.id] += 7
     assert {w.id: w.balance for w in await get_wallets(account.id)} == balances
 
+    public_count = len(relay.published(9))
+    await relay.frame(["EVENT", "rooms", post(bob, "/history")])
+    outgoing = (await dm_text(bob)).splitlines()
+    assert [line.split()[1] for line in outgoing] == ["7", "275", "9", "15", "100"]
+    assert "alice@example.org" in outgoing[2]
+    await relay.frame(["EVENT", "rooms", post(alice, "/history 2")])
+    incoming = (await dm_text(alice)).splitlines()
+    assert len(incoming) == 2 and incoming[0].startswith("Received 7 sats")
+    assert incoming[1].startswith("Received 275 sats")
+    outsider = sdk.Keys.generate()
+    await relay.frame(["EVENT", "rooms", post(outsider, "/history 100")])
+    assert await dm_text(outsider) == "No completed tips yet."
+    assert len(relay.published(9)) == public_count
+    assert len(await get_wallets(account.id)) == 2
+
+    group, epoch = sdk.Keys.generate(), sdk.Keys.generate()
+    invite, _ = invitation(group, target, 0, epoch.secret_key().to_hex(), relay.now)
+    await relay.frame(["EVENT", "chat", invite])
+    await relay.maintain()
+    parent = await gift(
+        alice,
+        epoch.public_key(),
+        member_tags(group, epoch, alice, relay.now),
+        "Coffee?",
+        relay.now,
+    )
+    await relay.frame(["EVENT", pub(epoch), parent])
+    parent_id = (await unwrap(epoch, parent)).rumor().id().to_hex()
+    for ref, expected in [
+        (original["id"], "specify the recipient"),
+        (parent_id, "Sent 6 sats."),
+    ]:
+        tags = member_tags(group, epoch, bob, relay.now) + [["e", ref, "", "reply"]]
+        payment_request = await gift(
+            bob, epoch.public_key(), tags, f"nostr:{updated['npub']} /tip 6", relay.now
+        )
+        await relay.frame(["EVENT", pub(epoch), payment_request])
+        assert (
+            expected
+            in (await unwrap(epoch, relay.published(1059)[-1])).rumor().content()
+        )
+
+    # Anagram multi-person DMs may tag the same participants in a different order.
+    tags = [["p", target.to_hex()], ["p", pub(bob)]]
+    parent = await gift(alice, target, tags, "One more?", relay.now)
+    await relay.frame(["EVENT", "chat", parent])
+    # Compute the rumor id locally, without relying on a sender hint in the reply.
+    body = dict(
+        pubkey=pub(alice), kind=14, created_at=relay.now, tags=tags, content="One more?"
+    )
+    parent_id = (
+        sdk.UnsignedEvent.from_json(json.dumps(body))
+        .sign_with_keys(alice)
+        .id()
+        .to_hex()
+    )
+    tags = [["p", pub(alice)], ["p", target.to_hex()], ["e", parent_id, ""]]
+    reply = await gift(bob, target, tags, f"nostr:{updated['npub']} /tip 4", relay.now)
+    await relay.frame(["EVENT", "chat", reply])
+    assert {w.id: w.balance for w in await get_wallets(account.id)} == {
+        sender.id: balances[sender.id] - 10,
+        alice_wallet.id: balances[alice_wallet.id] + 10,
+    }
+
 
 
 @pytest.mark.anyio
@@ -1248,6 +1332,76 @@ async def test_bot_and_registered_profiles(relay):
         {"npub": alice_npub, "name": "Alice B.", "blocked": False}
     ]
     assert (await relay.call("get-users", user=uuid4().hex))["users"] == []
+
+
+@pytest.mark.anyio
+async def test_private_history_limits_and_legacy_import(relay):
+    from lnbits.core.wasm_ext.storage.crud import storage_set_row
+    from lnbits.helpers import sha256s
+
+    bot = await relay.call("get-state")
+    reader, peer = sdk.Keys.generate(), sdk.Keys.generate()
+    target = sdk.PublicKey.parse(bot["npub"])
+    room = f"34550:{pub(reader)}:history"
+    await relay.call("save-settings", {"relays": [RELAY], "rooms": [room]})
+    await relay.call("set-running", {"running": True})
+    await relay.maintain()
+    owner = sha256s(relay.user)
+    old = dict(
+        id=f"{target.to_hex()}:old",
+        event="old",
+        sender=pub(reader),
+        origins=[],
+        amount=21,
+        name="tip",
+        recipient=pub(peer),
+        fiat=None,
+        walletId="old-wallet",
+        hash="old-hash",
+        reply="Sent 21 sats.",
+        notice=None,
+        checks=0,
+        missedChecks=0,
+        acked=[],
+        gift=None,
+        amountText="",
+    )
+    await storage_set_row(
+        "nostrtipbot",
+        "commands",
+        dict(id=old["id"], status="done", next_check=0, value_json=json.dumps(old)),
+        owner,
+    )
+
+    async def history(command):
+        relay.now += 1
+        await relay.frame(
+            ["EVENT", "rooms", signed(reader, 9, [["a", room]], command, relay.now)]
+        )
+        opened = await unwrap(reader, relay.published(1059)[-1])
+        return opened.rumor().content().splitlines()
+
+    legacy = await history("/history")
+    assert len(legacy) == 2 and legacy[-1].startswith("Sent 21 sats")
+    assert await history("/history") == legacy
+    for i in range(1, 202):
+        sender, recipient = (reader, peer) if i % 2 else (peer, reader)
+        row = dict(
+            id=f"{target.to_hex()}:{i:064x}",
+            sender=pub(sender),
+            recipient=pub(recipient),
+            sent_to="test recipient",
+            received_from="test sender",
+            amount=f"{i} sats",
+            position=-i,
+        )
+        await storage_set_row("nostrtipbot", "tip_history", row, owner)
+    for count, command in [(100, "/history 100"), (10, "/history"), (1, "/history 1")]:
+        result = await history(command)
+        assert [int(line.split()[1]) for line in result] == list(
+            range(201, 201 - count, -1)
+        )
+    assert not relay.published(9)
 
 
 @pytest.mark.anyio

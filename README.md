@@ -29,14 +29,18 @@ The **Users** table includes senders and tip recipients with a wallet, plus peop
 | --- | --- |
 | `/help` | Show the available commands. |
 | `/price EUR` | Quote one bitcoin in euros. Omit the currency for USD. |
-| `/invoice 1000` | Create a 1,000-sat invoice. The bot sends the requester a private DM when LNbits confirms payment. |
+| `/invoice 1000 coffee` | Create a 1,000-sat invoice with an optional note (up to 512 characters). The bot sends the requester a private DM when LNbits confirms payment. |
+| `/history [count]` | Privately list your latest completed tips sent and received, newest first. Defaults to 10. Accepts 1–100. |
+| `/tip 100 coffee` (in a reply) | Tip the author of the message you replied to. The memo is optional. |
 | `/balance` | Send the requester their balance in a one-to-one DM, including when asked in a group. |
 | `/tip <npub or Lightning address> EUR 5.50 coffee` | Convert €5.50 to whole sats at the LNbits rate and tip that amount. |
 | `/tip nostr:<npub> 100 thanks` | Send 100 sats to that Nostr user, creating their wallet on their first tip. An Anagram nprofile mention also works. |
 | `/tip alice@example.org 100 thanks` | Pay a Lightning address. The provider receives the memo if it supports comments. |
 | `/tip <bolt11> thanks` | Pay the amount on a fixed, whole-sat invoice and record the memo on the outgoing payment. |
 
-In a public room, private group or multi-person DM, prefix a tip with `nostr:<bot npub>` to select which bot should spend. In a one-to-one DM, a bare `/tip` is enough. Select recipients by their Nostr key or Lightning address. A display name alone cannot identify a payee.
+In a public room, private group or multi-person DM, prefix a tip with `nostr:<bot npub>` to select which bot should spend. In a one-to-one DM, a bare `/tip` is enough. Select a recipient by replying to a message, or by their Nostr key or Lightning address. For a reply, the bot looks up the original message among the last 512 verified messages it saw. It checks that both messages belong to the same conversation. If the original is unavailable, specify the npub. A display name alone cannot identify a payee.
+
+History includes confirmed tips paid to Lightning addresses and invoices. When the bot can identify the receiving wallet, it also shows the tip to that recipient. Ordinary deposits and failed or pending tips are excluded. On upgrade, the bot imports existing confirmed tips in batches. Version 0.1 did not store their timestamps, so those appear in a separate section with unknown order.
 
 Put the currency before the amount. For example, `EUR 5.50` means euros, while `500 coffee` means 500 sats with a memo. Nostr Tipbot uses the currencies enabled in LNbits, rounds down to whole sats, and saves the conversion before paying. A BOLT11 invoice sets its own amount.
 

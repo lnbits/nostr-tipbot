@@ -1,6 +1,6 @@
 use crate::{
     bot::{Bot, Outgoing},
-    commands::{self, Command},
+    commands::{self, Command, Target},
     events::{self, Event, GroupProfile, Tags},
     identifiers::hex,
     lnbits::extension::{nostr, utils_currencies as currencies},
@@ -182,15 +182,84 @@ pub fn gift(bot: &mut Bot, outer: &Event, url: &str) {
         );
     }
 }
+impl Channel {
+    fn conversation(&self) -> String {
+        match self {
+            Self::Room(room) => format!("room:{room}"),
+            Self::Group { identity, .. } => format!("group:{identity}"),
+            Self::Direct(peers) => {
+                let mut keys = peers.clone();
+                keys.sort_unstable();
+                format!("dm:{}", keys.join(","))
+            }
+        }
+    }
+}
+
+// Store only the author and conversation of messages verified by receive() or gift().
+fn remember_author(bot: &Bot, e: &Event, channel: &Channel, clock: u64) {
+    let id = format!("{}:{}", bot.public, e.id);
+    if get("reply_targets", &id).is_some() {
+        return;
+    }
+    let (oldest, count) = page("reply_targets", json!({}), "seen_at", 1, 0, "");
+    if count >= 512
+        && let Some(row) = oldest.first()
+    {
+        delete("reply_targets", string(row, "id"));
+    }
+    put(
+        "reply_targets",
+        json!({"id":id, "author":e.pubkey, "conversation":channel.conversation(), "seen_at":clock}),
+    );
+}
+
+fn reply_author(bot: &Bot, e: &Event, channel: &Channel) -> Option<String> {
+    let mut refs = e.tags.iter().filter(|tag| {
+        let marker = tag.get(3).map(String::as_str);
+        match (tag[0].as_str(), channel) {
+            ("q", Channel::Room(_)) => true,
+            ("e", Channel::Direct(_) | Channel::Group { .. }) => {
+                matches!(marker, None | Some("" | "reply"))
+            }
+            ("e", Channel::Room(_)) => marker == Some("reply"),
+            _ => false,
+        }
+    });
+    let tag = refs.next()?;
+    let id = tag.get(1)?;
+    if refs.next().is_some() || !hex(id, 64) {
+        return None;
+    }
+    let row = get("reply_targets", &format!("{}:{id}", bot.public))?;
+    let author = row["author"].as_str()?;
+    let hint = tag.get(if tag[0] == "q" { 3 } else { 4 });
+    (row["conversation"] == channel.conversation()
+        && hint.is_none_or(|key| key.is_empty() || key == author))
+    .then(|| author.to_owned())
+}
 fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
     if bot.banned.contains(&e.pubkey) {
         return;
     }
-    let Some(cmd) = commands::parse(&e.content, &bot.npub, &bot.public) else {
+    let clock = now();
+    let recent =
+        e.created_at >= bot.since.max(clock.saturating_sub(900)) && e.created_at <= clock + 60;
+    let Some(mut cmd) = commands::parse(&e.content, &bot.npub, &bot.public) else {
+        if recent {
+            remember_author(bot, e, &channel, clock);
+        }
         return;
     };
+    if let Command::Tip {
+        target: target @ Target::Reply,
+        ..
+    } = &mut cmd
+        && let Some(key) = reply_author(bot, e, &channel)
+    {
+        *target = Target::Person(key);
+    }
     let blocked = matches!(&cmd,Command::Tip{target:commands::Target::Person(p),..} if bot.banned.contains(p));
-    let clock = now();
     let cached = bot
         .outgoing
         .iter()
@@ -211,7 +280,7 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
         if !slots.is_empty() {
             if matches!(
                 cmd,
-                Command::Tip { .. } | Command::Balance | Command::Invoice(_)
+                Command::Tip { .. } | Command::Balance | Command::Invoice(..)
             ) {
                 crate::wallets::remember(bot, &e.id, url);
             }
@@ -222,14 +291,12 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
         }
         return;
     }
-    if bot.seen.get(&e.id).is_some_and(|at| *at > clock)
-        || e.created_at < bot.since.max(clock.saturating_sub(900))
-        || e.created_at > clock + 60
-    {
+    if !recent || bot.seen.get(&e.id).is_some_and(|at| *at > clock) {
         return;
     }
+    remember_author(bot, e, &channel, clock);
     let shared = !matches!(&channel,Channel::Direct(peers) if peers.len()==1);
-    if matches!(cmd, Command::Balance) {
+    if matches!(cmd, Command::Balance | Command::History(_)) {
         channel = Channel::Direct(vec![e.pubkey.clone()]);
     }
     crate::delivery::prune(bot);
@@ -251,6 +318,7 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
     }
     let content = match &cmd {
         Command::Help => commands::HELP.into(),
+        Command::History(limit) => crate::wallets::history(bot, &e.pubkey, *limit),
         Command::Usage(s) => (*s).into(),
         Command::Price(cur) => {
             if !currencies::list_currencies().currencies.contains(cur) {
@@ -271,6 +339,12 @@ fn reply(bot: &mut Bot, e: &Event, url: &str, mut channel: Channel) {
             "Mention this bot before /tip in a group: nostr:{} /tip <recipient> 100 [memo]",
             bot.npub
         ),
+        Command::Tip {
+            target: Target::Reply,
+            ..
+        } => {
+            "Reply to a recent message I saw in this chat, or specify the recipient’s npub.".into()
+        }
         _ if blocked => "This recipient is blocked.".into(),
         _ => crate::wallets::execute(bot, e, &cmd, url),
     };

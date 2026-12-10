@@ -1,0 +1,97 @@
+{
+  "operations": [
+    {
+      "op": "add_field",
+      "table": "commands",
+      "field": "history_checked",
+      "type": "boolean",
+      "default": false
+    },
+    {
+      "op": "create_table",
+      "table": "tip_history",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "sender",
+          "type": "string"
+        },
+        {
+          "name": "recipient",
+          "type": "string"
+        },
+        {
+          "name": "sent_to",
+          "type": "string"
+        },
+        {
+          "name": "received_from",
+          "type": "string"
+        },
+        {
+          "name": "amount",
+          "type": "string"
+        },
+        {
+          "name": "position",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "op": "create_index",
+      "table": "tip_history",
+      "name": "tip_history_sender",
+      "field": "sender"
+    },
+    {
+      "op": "create_index",
+      "table": "tip_history",
+      "name": "tip_history_recipient",
+      "field": "recipient"
+    },
+    {
+      "op": "create_index",
+      "table": "tip_history",
+      "name": "tip_history_position",
+      "field": "position"
+    },
+    {
+      "op": "create_table",
+      "table": "reply_targets",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string"
+        },
+        {
+          "name": "author",
+          "type": "string"
+        },
+        {
+          "name": "conversation",
+          "type": "string"
+        },
+        {
+          "name": "seen_at",
+          "type": "integer"
+        }
+      ]
+    },
+    {
+      "op": "create_index",
+      "table": "reply_targets",
+      "name": "reply_targets_seen_at",
+      "field": "seen_at"
+    },
+    {
+      "op": "create_index",
+      "table": "commands",
+      "name": "commands_history_checked",
+      "field": "history_checked"
+    }
+  ]
+}

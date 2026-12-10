@@ -25,6 +25,8 @@ struct Entry {
     name: String,
     recipient: Option<String>,
     fiat: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
     wallet_id: String,
     hash: String,
     reply: String,
@@ -37,10 +39,13 @@ struct Entry {
 }
 impl Entry {
     fn write(&self, status: &str, next: u64) {
-        put(
-            "commands",
-            json!({"id":self.id,"status":status,"next_check":next,"value_json":stringify(self)}),
-        );
+        let mut row =
+            json!({"id":self.id,"status":status,"next_check":next,"value_json":stringify(self)});
+        // New tips enter history on confirmation. Preserve the import flag on later writes.
+        if self.name != "tip" || status == "processing" {
+            row["history_checked"] = json!(true);
+        }
+        put("commands", row);
     }
     fn done(&mut self, reply: &str) -> String {
         self.reply = reply.into();
@@ -48,12 +53,8 @@ impl Entry {
         self.reply.clone()
     }
     fn confirm(&mut self, bot: &Bot, notify: bool) -> String {
-        let text = money::amount_text(
-            self.amount,
-            self.fiat
-                .as_ref()
-                .map(|(currency, amount)| (currency.as_str(), amount.as_str())),
-        );
+        let text = self.amount_text();
+        self.record_history(bot, &text, false);
         if let Some(recipient) = &self.recipient {
             let id = format!("{}:tip-receipt:{}", bot.id, self.hash);
             if get("commands", &id).is_none() {
@@ -74,11 +75,123 @@ impl Entry {
         self.write(if notify { "notify" } else { "done" }, 0);
         self.reply.clone()
     }
+    fn amount_text(&self) -> String {
+        money::amount_text(
+            self.amount,
+            self.fiat
+                .as_ref()
+                .map(|(currency, amount)| (currency.as_str(), amount.as_str())),
+        )
+    }
+
+    fn record_history(&self, bot: &Bot, amount: &str, legacy: bool) {
+        if get("tip_history", &self.id).is_some() {
+            return;
+        }
+        let recipient = self.recipient.clone().or_else(|| {
+            let invoice = record::<Value>("invoices", &format!("{}:{}", bot.id, self.hash))?;
+            Some(invoice["recipient"].as_str()?.to_owned())
+        });
+        // Negative positions sort newest first and preserve confirmation order within a second.
+        // Old command records have no timestamp; keep those after all newly confirmed tips.
+        let position = if legacy {
+            0
+        } else {
+            page("tip_history", json!({}), "position", 1, 0, "")
+                .0
+                .first()
+                .and_then(|row| row["position"].as_i64())
+                .unwrap_or(0)
+                - 1
+        };
+        let sent_to = recipient.as_deref().map(short_npub).unwrap_or_else(|| {
+            self.address
+                .as_deref()
+                .map(|s| s.chars().take(64).collect())
+                .unwrap_or_else(|| "Lightning invoice".into())
+        });
+        put(
+            "tip_history",
+            json!({
+                "id":self.id, "sender":self.sender, "recipient":recipient.unwrap_or_default(),
+                "sent_to":sent_to, "received_from":short_npub(&self.sender), "amount":amount, "position":position
+            }),
+        );
+    }
+
     fn pending_text(&self) -> String {
         format!(
             "Checking your {} sat tip. I’ll DM you the result.",
             self.amount
         )
+    }
+}
+fn short_npub(key: &str) -> String {
+    let npub = encode("npub", key);
+    format!("{}…{}", &npub[..12], &npub[npub.len() - 6..])
+}
+
+// Import old installations a few records per invocation to stay within the WASM fuel budget.
+pub fn import_history(bot: &Bot) -> bool {
+    let (rows, total) = page("commands", json!({"history_checked":false}), "id", 8, 0, "");
+    for mut row in rows {
+        let entry: Entry = decode(string(&row, "value_json"));
+        if entry.name == "tip" && !entry.hash.is_empty() {
+            let amount = entry.amount_text();
+            if entry.reply == format!("Sent {amount}.") {
+                entry.record_history(bot, &amount, true);
+            }
+        }
+        row["history_checked"] = json!(true);
+        put("commands", row);
+    }
+    total > 8
+}
+
+pub fn history(bot: &Bot, key: &str, limit: u32) -> String {
+    let importing = import_history(bot);
+    let mut tips = page(
+        "tip_history",
+        json!({"sender":key}),
+        "position",
+        limit,
+        0,
+        "",
+    )
+    .0;
+    tips.extend(
+        page(
+            "tip_history",
+            json!({"recipient":key}),
+            "position",
+            limit,
+            0,
+            "",
+        )
+        .0,
+    );
+    tips.sort_by_key(|row| row["position"].as_i64().unwrap_or_default());
+    let mut lines = Vec::new();
+    let mut older = false;
+    for row in tips.into_iter().take(limit as usize) {
+        if row["position"] == 0 && !older {
+            lines.push("Earlier tips (order unknown):".to_owned());
+            older = true;
+        }
+        let amount = string(&row, "amount");
+        lines.push(if row["sender"] == key {
+            format!("Sent {amount} to {}.", string(&row, "sent_to"))
+        } else {
+            format!("Received {amount} from {}.", string(&row, "received_from"))
+        });
+    }
+    if importing {
+        lines.push("Earlier tips are still being imported.".into());
+    }
+    if lines.is_empty() {
+        "No completed tips yet.".into()
+    } else {
+        lines.join("\n")
     }
 }
 fn wallet(bot: &Bot, key: &str) -> Option<String> {
@@ -163,12 +276,15 @@ pub fn execute(bot: &Bot, event: &Event, cmd: &Command, url: &str) -> String {
     };
     match cmd {
         Command::Balance => e.name = "balance".into(),
-        Command::Invoice(n) => {
+        Command::Invoice(n, _) => {
             e.name = "invoice".into();
             e.amount = *n;
         }
         Command::Tip { target, amount, .. } => {
             e.name = "tip".into();
+            if let Target::Address(address) = target {
+                e.address = Some(address.clone());
+            }
             if let Target::Person(person) = target {
                 if bot.banned.contains(person) {
                     return "This recipient is blocked.".into();
@@ -227,13 +343,17 @@ pub fn execute(bot: &Bot, event: &Event, cmd: &Command, url: &str) -> String {
         return e.done(UNAVAILABLE);
     };
     e.wallet_id = sender_wallet.clone();
-    if matches!(cmd, Command::Invoice(_)) {
+    if let Command::Invoice(_, note) = cmd {
         let inv = invoice(
             bot,
             &e,
             &e.sender,
             &sender_wallet,
-            "Nostr Tipbot deposit",
+            if note.is_empty() {
+                "Nostr Tipbot deposit"
+            } else {
+                note
+            },
             true,
         );
         e.hash = inv.payment_hash;

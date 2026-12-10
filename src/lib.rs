@@ -108,7 +108,8 @@ impl Guest for Tipbot {
     fn check_payments(input: String) -> String {
         event(&input, |b, _| {
             if b.running {
-                wallets::maintain(b)
+                wallets::maintain(b);
+                wallets::import_history(b);
             }
         })
     }
