@@ -4,9 +4,20 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  rust:
+    name: Rust tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make check-rust
+
+  javascript:
+    name: JavaScript tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -14,9 +25,38 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Install WASM target
-        run: rustup target add wasm32-wasip2
-      - run: make check package
+      - run: make check-js
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup target add wasm32-wasip2
+      - run: make package
+      - name: Hash the archive
+        working-directory: dist
+        run: sha256sum nostrtipbot.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: nostrtipbot
+          path: |
+            dist/nostrtipbot.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
+  component:
+    name: LNbits component tests
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/checkout@v7
         with:
           repository: lnbits/lnbits
@@ -30,20 +70,35 @@ jobs:
           cache-dependency-glob: .ci/lnbits/uv.lock
       - run: uv sync --locked
         working-directory: .ci/lnbits
+      - uses: actions/download-artifact@v7
+        with:
+          name: nostrtipbot
+          path: dist
+      - name: Verify and unpack the archive
+        working-directory: dist
+        run: |
+          sha256sum --check SHA256SUMS
+          unzip -q nostrtipbot.zip -d "$RUNNER_TEMP/package"
       - name: Exercise packaged WASM against LNbits
         env:
           NOSTRTIPBOT_PACKAGE_ROOT: ${{ runner.temp }}/package/nostrtipbot
           PYTHONPATH: ${{ github.workspace }}/.ci/lnbits
-        run: |
-          unzip -q dist/nostrtipbot.zip -d "$RUNNER_TEMP/package"
-          make check-host PYTHON="$PYTHONPATH/.venv/bin/python"
-      - run: make check-relay
-      - name: Hash the verified archive
-        working-directory: dist
-        run: sha256sum nostrtipbot.zip > SHA256SUMS
-      - uses: actions/upload-artifact@v6
+        run: make test-component PYTHON="$PYTHONPATH/.venv/bin/python"
+
+  relay:
+    name: Relay integration tests
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
         with:
           name: nostrtipbot
-          path: |
-            dist/nostrtipbot.zip
-            dist/SHA256SUMS
+          path: dist
+      - name: Verify the archive
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS
+      - run: make test-relay
